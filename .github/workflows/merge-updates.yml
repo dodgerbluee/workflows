@@ -66,8 +66,11 @@ jobs:
           for try in 1 2 3; do
             if gh pr merge "$pr" --squash --delete-branch --match-head-commit "$SHA"; then
               # A merge made with this token does not start the push workflows.
-              gh workflow run "$PUBLISH_WORKFLOW" --ref "$BASE"
-              leave "Merged #$pr."
+              for wait in 5 15 45 0; do
+                gh workflow run "$PUBLISH_WORKFLOW" --ref "$BASE" && leave "Merged #$pr."
+                sleep "$wait"
+              done
+              echo "::error::Merged #$pr, but could not start $PUBLISH_WORKFLOW. Run it by hand."; exit 1
             fi
             [[ $(gh pr view "$pr" --json mergeable --jq .mergeable) != CONFLICTING ]] ||
               leave "#$pr conflicts with $BASE. Dependabot will rebase it and this runs again."
