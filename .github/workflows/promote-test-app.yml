@@ -1,0 +1,19 @@
+name: Promote test app
+
+on:
+  workflow_dispatch:
+    inputs:
+      rollback-to:
+        description: Leave empty to release. To go back, enter an earlier version such as 1.2.3.
+        type: string
+
+permissions: {}
+
+jobs:
+  promote:
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/promote.yml
+    with:
+      rollback-to: ${{ inputs.rollback-to }}

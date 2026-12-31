@@ -20,3 +20,13 @@ jobs:
         with:
           persist-credentials: false
       - run: tests/cases.sh
+
+  # Publishes the test app through the same workflow the real apps use.
+  image:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      context: tests/app
