@@ -1,0 +1,76 @@
+name: Merge updates
+
+# Merges a Dependabot pull request once the caller's CI has passed, if every update in
+# it stays on the same major version. Anything else is left for a person.
+# Called on `workflow_run`, so it never runs code from the pull request.
+on:
+  workflow_call:
+    inputs:
+      publish-workflow:
+        description: Workflow to start on the default branch after a merge
+        type: string
+        default: ci.yml
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE: ${{ github.event.repository.default_branch }}
+          PUBLISH_WORKFLOW: ${{ inputs.publish-workflow }}
+        run: |
+          leave() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+
+          pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" | jq -r '
+            map(select(.state == "open" and .head.sha == env.SHA and .base.ref == env.BASE
+              and .user.login == "dependabot[bot]" and .head.repo.full_name == env.GH_REPO))
+            | .[0].number // empty')
+          [[ -n "$pr" ]] || leave "Nothing to merge: the pull request changed or closed."
+
+          commits=$(gh api "repos/$GH_REPO/pulls/$pr/commits")
+          jq -e 'length == 1 and .[0].author.login == "dependabot[bot]" and .[0].commit.verification.verified' \
+            <<< "$commits" > /dev/null || leave "Left #$pr for you: someone else changed it."
+
+          files=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename')
+          ! grep -q '^\.github/' <<< "$files" || leave "Left #$pr for you: it changes workflows."
+
+          # Dependabot labels some updates as major, minor or patch. For the others,
+          # compare the versions it wrote down. One without either counts as major.
+          jq -e '
+            def major: capture("^v?(?<n>[0-9]+)").n;
+            .[0].commit.message as $text
+            | [$text | scan("(?:Updates `|[Bb]umps \\[)([^`\\]]+)(?:`|\\]\\([^)]*\\)) from (\\S+) to (\\S+)")] as $moves
+            | ($text | split("\nupdated-dependencies:\n")[1] // "" | split("- dependency-name: ")[1:]) as $deps
+            | ($deps | length) > 0 and all($deps[];
+                (split("\n")[0] | gsub("^[\"\u0027]|[\"\u0027]$"; "")) as $name
+                | [$moves[] | select(.[0] == $name)] as $mine
+                | if test("update-type: ") then test("update-type: version-update:semver-(minor|patch)(\n|$)")
+                  else ($mine | length) > 0 and all($mine[]; ([.[1] | major] | length) == 1 and (.[1] | major) == (.[2] | major))
+                  end)' <<< "$commits" > /dev/null || leave "Left #$pr for you: it includes a major version."
+
+          for try in 1 2 3; do
+            if gh pr merge "$pr" --squash --delete-branch --match-head-commit "$SHA"; then
+              # A merge made with this token does not start the push workflows.
+              gh workflow run "$PUBLISH_WORKFLOW" --ref "$BASE"
+              leave "Merged #$pr."
+            fi
+            [[ $(gh pr view "$pr" --json mergeable --jq .mergeable) != CONFLICTING ]] ||
+              leave "#$pr conflicts with $BASE. Dependabot will rebase it and this runs again."
+            sleep $((try * 5))
+          done
+          echo "::error::Could not merge #$pr"; exit 1
