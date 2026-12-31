@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Runs the real scripts out of promote.yml and image.yml against a fake registry.
+# Runs the real scripts out of the workflows against a fake registry and GitHub.
 # Needs Linux, or any bash 4+, with git, jq and yq.
 here=$(cd "$(dirname "$0")" && pwd); S=$(mktemp -d); flows=$here/../.github/workflows
 yq -r '.jobs.promote.steps[] | select(.name == "Promote") | .run' "$flows/promote.yml" > "$S/run.sh"
 yq -r '.jobs.build.steps[] | select(.id == "name") | .run' "$flows/image.yml" > "$S/ver.sh"
-[[ -s $S/run.sh && -s $S/ver.sh ]] || { echo "Could not read the scripts"; exit 1; }
+yq -r '.jobs.merge.steps[] | select(.name == "Merge") | .run' "$flows/merge-updates.yml" > "$S/merge.sh"
+[[ -s $S/run.sh && -s $S/ver.sh && -s $S/merge.sh ]] || { echo "Could not read the scripts"; exit 1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 t(){ n=$1; exp=$2; why=$3; shift 3; ( W=$S/w_$n; mkdir -p $W/img; cd $W; git init -q r; cd r; git commit -q --allow-empty -m a; git tag v1.2.9; git commit -q --allow-empty -m b; git rev-parse HEAD > $W/rev; echo 1.3.0 > $W/ver; echo sha256:old > $W/img/1.2.9; echo sha256:old > $W/img/latest; echo sha256:new > $W/img/dev
  export W GITHUB_REPOSITORY=Own/App GITHUB_STEP_SUMMARY=$W/sum GITHUB_OUTPUT=$W/gh_out; export "$@"; [ -n "$PRE" ] && eval "$PRE"
@@ -29,5 +30,41 @@ v ahead 1.3.0 "v1.2.9 v1.2.10" "0 1.3.0"
 v released 1.2.9 "v1.2.9" "0 1.2.10"
 v behind 1.0.0 "v1.9.0 v1.10.4 v1.11.0-dev latest" "0 1.10.5"
 v bad v1 "" "1 "
+
+# m NAME EXPECTED-EXIT MERGED? REASON MESSAGE [overrides]: decides about one Dependabot pull request.
+m(){ ( export F=$S/m_$1; mkdir -p $F; why=$4 want="$2 $3" MSG=$5 WHO='dependabot[bot]' OWNER='dependabot[bot]' HEAD=abc FILES=web/package-lock.json N=1 OK=true; for x in "${@:6}"; do eval "$x"; done
+ jq -n --arg h "$HEAD" --arg o "$OWNER" '[{state:"open",number:7,head:{sha:$h,repo:{full_name:"o/r"}},base:{ref:"main"},user:{login:$o}}]' > $F/pulls
+ jq -n --arg w "$WHO" --arg m "$MSG" --argjson n $N --argjson ok $OK '[range($n)|{author:{login:$w},commit:{message:$m,verification:{verified:$ok}}}]' > $F/commits
+ echo "$FILES" > $F/files; [ -n "$REFUSE" ] && echo $REFUSE > $F/refuse
+ export SHA=abc BASE=main GH_REPO=o/r PUBLISH_WORKFLOW=ci.yml GITHUB_STEP_SUMMARY=$F/sum
+ sleep(){ :; }; export -f sleep; PATH=$here/bin:$PATH bash -e $S/merge.sh > $F/out 2>&1; rc=$?
+ [ "$(tail -1 $F/log 2>/dev/null)" = "workflow run ci.yml --ref main" ] && got="$rc yes" || got="$rc no"
+ if [ "$got" = "$want" ] && grep -q "$why" $F/out; then echo "ok   merge_$1"; else touch $S/failed; echo "FAIL merge_$1: $got (wanted $want / $why)"; cat $F/out; fi ) & }
+d(){ printf 'updated-dependencies:\n'; for x in "$@"; do printf -- '- dependency-name: %s\n  dependency-type: indirect\n' "${x%%=*}"; [[ $x == *=* ]] && printf '  update-type: version-update:semver-%s\n' "${x#*=}"; done; echo ...; }
+one='Bump ws
+
+Bumps [ws](https://github.com/websockets/ws) from 8.21.3 to 8.23.4.
+
+---
+'
+m minor 0 yes "Merged #7" "$one$(d ws)"
+m labelled 0 yes "Merged #7" "x"$'\n'"$(d ws=minor '"@types/react"=patch')"
+m scoped 0 yes "Merged #7" 'Updates `@types/react` from 19.2.1 to 19.3.0'$'\n'"$(d '"@types/react"')"
+m docker 0 yes "Merged #7" 'Updates `golang` from 1.26-alpine to 1.27-alpine'$'\n'"$(d golang)"
+m major 0 no "major version" 'Bumps [ws](https://x) from 8.2.0 to 9.0.0.'$'\n'"$(d ws)"
+m major_two_digits 0 no "major version" 'Updates `node` from 2-alpine to 26-alpine'$'\n'"$(d node)"
+m major_among_minor 0 no "major version" "x"$'\n'"$(d ws=minor vite=major)"
+m one_unknown 0 no "major version" "$one$(d ws tar)"
+m removed 0 no "major version" 'Bumps [tar](https://x). It is no longer used.'$'\n'"$(d tar)"
+m no_list 0 no "major version" "$one"
+m not_numbered 0 no "major version" 'Updates `alpine` from edge to latest'$'\n'"$(d alpine)"
+m workflow_file 0 no "changes workflows" "$one$(d ws)" 'FILES=.github/workflows/ci.yml'
+m extra_commit 0 no "someone else" "$one$(d ws)" N=2
+m other_author 0 no "someone else" "$one$(d ws)" WHO=mallory
+m unsigned 0 no "someone else" "$one$(d ws)" OK=false
+m not_dependabot 0 no "Nothing to merge" "$one$(d ws)" OWNER=mallory
+m moved_on 0 no "Nothing to merge" "$one$(d ws)" HEAD=def
+m conflict 0 no "will rebase" "$one$(d ws)" REFUSE=CONFLICTING
+m refused 1 no "Could not merge" "$one$(d ws)" REFUSE=MERGEABLE
 wait
 [[ ! -e $S/failed ]]

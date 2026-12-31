@@ -1,2 +1,13 @@
 #!/bin/bash
-if [ "$2" = view ]; then git rev-parse -q --verify "refs/tags/$3" >/dev/null; else [ "$2" = create ] && git tag "$3" "$7"; fi
+# Stands in for the GitHub CLI. The merge cases set F to a folder of canned answers.
+case "$1 $2" in
+  "release view") git rev-parse -q --verify "refs/tags/$3" >/dev/null ;;
+  "release create") git tag "$3" "$7" ;;
+  "api "*/pulls) cat "$F/pulls" ;;
+  "api "*/commits) cat "$F/commits" ;;
+  "api --paginate") cat "$F/files" ;;
+  "pr merge") echo "$*" >> "$F/log"; [[ ! -e $F/refuse ]] ;;
+  "pr view") cat "$F/refuse" ;;
+  "workflow run") echo "$*" >> "$F/log" ;;
+  *) echo "Unexpected: gh $*" >&2; exit 1 ;;
+esac
