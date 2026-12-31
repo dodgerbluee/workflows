@@ -7,7 +7,7 @@ yq -r '.jobs.build.steps[] | select(.id == "name") | .run' "$flows/image.yml" > 
 [[ -s $S/run.sh && -s $S/ver.sh ]] || { echo "Could not read the scripts"; exit 1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 t(){ n=$1; exp=$2; why=$3; shift 3; ( W=$S/w_$n; mkdir -p $W/img; cd $W; git init -q r; cd r; git commit -q --allow-empty -m a; git tag v1.2.9; git commit -q --allow-empty -m b; git rev-parse HEAD > $W/rev; echo 1.3.0 > $W/ver; echo sha256:old > $W/img/1.2.9; echo sha256:old > $W/img/latest; echo sha256:new > $W/img/dev
- export W GITHUB_REPOSITORY=Own/App GITHUB_STEP_SUMMARY=$W/sum; export "$@"; [ -n "$PRE" ] && eval "$PRE"
+ export W GITHUB_REPOSITORY=Own/App GITHUB_STEP_SUMMARY=$W/sum GITHUB_OUTPUT=$W/gh_out; export "$@"; [ -n "$PRE" ] && eval "$PRE"
  PATH=$here/bin:$PATH bash -e $S/run.sh > $W/out 2>&1; rc=$?; got="rc=$rc latest=$(cat $W/img/latest) tags=$(git tag | tr '\n' ',')"
  if [ "$got" = "$exp" ] && grep -q "$why" $W/out $W/sum 2>/dev/null; then echo "ok   $n"; else touch $S/failed; echo "FAIL $n: $got (wanted $exp / $why)"; tail -3 $W/out; fi ) & }
 N="sha256:new"; O="sha256:old"
