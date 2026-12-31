@@ -2,7 +2,7 @@ name: Image
 
 # Builds one container image, starts it, and publishes it only if it answers.
 # Pull requests build and start it without publishing. On the default branch the
-# exact image that passed becomes `dev`.
+# exact image that passed is signed and becomes `dev`, then scanned for known flaws.
 on:
   workflow_call:
     inputs:
@@ -36,6 +36,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Sign the image as built here, and report what the scan finds.
+      id-token: write
+      attestations: write
+      security-events: write
     # One publish at a time, never cancelled half way. Pull requests drop stale runs.
     concurrency:
       group: image-${{ github.ref }}
@@ -106,6 +110,16 @@ jobs:
             --retry 30 --retry-delay 2 --retry-all-errors --max-time 5 \
             "http://127.0.0.1:18080$HEALTH_PATH"
 
+      # Anyone can check it: gh attestation verify oci://IMAGE:TAG --owner OWNER
+      - name: Sign the image
+        if: env.PUBLISH == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
       - name: Move dev to this image
         if: env.PUBLISH == 'true'
         env:
@@ -115,3 +129,24 @@ jobs:
         run: |
           docker buildx imagetools create --tag "$IMAGE:dev" "$IMAGE@$DIGEST"
           echo "\`dev\` is now $VERSION as \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Reports to the Security tab and never blocks: a flaw published overnight is not
+      # a reason to hold back an unrelated fix. Only flaws with a fix are listed.
+      - id: scan
+        name: Scan the image
+        if: env.PUBLISH == 'true'
+        continue-on-error: true
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
+          fail-build: false
+          only-fixed: true
+          severity-cutoff: high
+          output-format: sarif
+      - name: Report the scan
+        if: env.PUBLISH == 'true' && steps.scan.outputs.sarif != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: image
