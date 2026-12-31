@@ -35,7 +35,7 @@ v bad v1 "" "1 "
 m(){ ( export F=$S/m_$1; mkdir -p $F; why=$4 want="$2 $3" MSG=$5 WHO='dependabot[bot]' OWNER='dependabot[bot]' HEAD=abc FILES=web/package-lock.json N=1 OK=true; for x in "${@:6}"; do eval "$x"; done
  jq -n --arg h "$HEAD" --arg o "$OWNER" '[{state:"open",number:7,head:{sha:$h,repo:{full_name:"o/r"}},base:{ref:"main"},user:{login:$o}}]' > $F/pulls
  jq -n --arg w "$WHO" --arg m "$MSG" --argjson n $N --argjson ok $OK '[range($n)|{author:{login:$w},commit:{message:$m,verification:{verified:$ok}}}]' > $F/commits
- echo "$FILES" > $F/files; [ -n "$REFUSE" ] && echo $REFUSE > $F/refuse; [ -n "$FLAKY" ] && seq $FLAKY > $F/flaky
+ echo "$FILES" > $F/files; [ -n "$REFUSE" ] && echo $REFUSE > $F/refuse; [ -n "$RUNNING" ] && echo $RUNNING > $F/running; [ -n "$FLAKY" ] && seq $FLAKY > $F/flaky
  export SHA=abc BASE=main GH_REPO=o/r PUBLISH_WORKFLOW=ci.yml GITHUB_STEP_SUMMARY=$F/sum
  sleep(){ :; }; export -f sleep; PATH=$here/bin:$PATH bash -e $S/merge.sh > $F/out 2>&1; rc=$?
  [ "$(tail -1 $F/log 2>/dev/null)" = "workflow run ci.yml --ref main" ] && got="$rc yes" || got="$rc no"
@@ -67,6 +67,7 @@ m moved_on 0 no "Nothing to merge" "$one$(d ws)" HEAD=def
 m publish_retried 0 yes "Merged #7" "$one$(d ws)" FLAKY=2
 m publish_down 1 no "by hand" "$one$(d ws)" FLAKY=9
 m conflict 0 no "will rebase" "$one$(d ws)" REFUSE=CONFLICTING
+m still_testing 0 no "still being tested" "$one$(d ws)" REFUSE=MERGEABLE RUNNING=1
 m refused 1 no "Could not merge" "$one$(d ws)" REFUSE=MERGEABLE
 wait
 [[ ! -e $S/failed ]]
