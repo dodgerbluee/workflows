@@ -1,0 +1,86 @@
+name: Promote
+
+# Releases the current `dev` image without rebuilding it, or moves `latest` back to
+# an earlier release.
+on:
+  workflow_call:
+    inputs:
+      rollback-to:
+        description: Move latest back to this released version instead of releasing dev
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: promote
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_TO: ${{ inputs.rollback-to }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          # Prints nothing when the tag does not exist, and stops on any other error.
+          digest_of() {
+            local out
+            if out=$(docker buildx imagetools inspect "$image:$1" --format '{{json .Manifest}}' 2>&1); then
+              jq -er .digest <<< "$out"
+            elif ! grep -Eqi 'not found|manifest unknown' <<< "$out"; then
+              echo "$out" >&2
+              return 1
+            fi
+          }
+
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+          if [[ -n "$ROLLBACK_TO" ]]; then
+            VERSION="$ROLLBACK_TO"
+            [[ "$VERSION" =~ $semver ]] || fail "The version must look like 1.2.3"
+            digest=$(digest_of "$VERSION")
+            [[ -n "$digest" ]] || fail "$VERSION was never published"
+          else
+            digest=$(digest_of dev)
+            [[ -n "$digest" ]] || fail "There is no dev image to release"
+            docker pull --quiet --platform linux/amd64 "$image@$digest"
+            label() { docker image inspect "$image@$digest" --format "{{index .Config.Labels \"org.opencontainers.image.$1\"}}"; }
+            revision=$(label revision)
+            [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "The dev image does not say which commit it came from"
+            VERSION=$(label version)
+            [[ "$VERSION" =~ $semver ]] || fail "The dev image has no release number"
+
+            existing=$(digest_of "$VERSION")
+            [[ -z "$existing" || "$existing" == "$digest" ]] || fail "$VERSION is already a different image"
+            if tagged=$(git rev-parse --quiet --verify "refs/tags/v$VERSION^{commit}"); then
+              [[ "$tagged" == "$revision" ]] || fail "v$VERSION is already a different commit"
+            fi
+
+            docker buildx imagetools create --tag "$image:$VERSION" "$image@$digest"
+            gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+              gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$revision" \
+                --title "v$VERSION" --generate-notes --latest
+          fi
+
+          docker buildx imagetools create --tag "$image:latest" "$image@$digest"
+          echo "\`latest\` is now $VERSION (\`$digest\`)" >> "$GITHUB_STEP_SUMMARY"

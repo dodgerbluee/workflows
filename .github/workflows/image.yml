@@ -1,0 +1,117 @@
+name: Image
+
+# Builds one container image, starts it, and publishes it only if it answers.
+# Pull requests build and start it without publishing. On the default branch the
+# exact image that passed becomes `dev`.
+on:
+  workflow_call:
+    inputs:
+      context:
+        description: Folder that holds the Dockerfile
+        type: string
+        default: .
+      platforms:
+        description: Platforms to publish
+        type: string
+        default: linux/amd64,linux/arm64
+      port:
+        description: Port the container listens on
+        type: number
+        default: 8080
+      health-path:
+        description: Path that answers 2xx once the app is ready
+        type: string
+        default: /healthz
+      version-arg:
+        description: Build argument that receives the version
+        type: string
+        default: VERSION
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    # One publish at a time, never cancelled half way. Pull requests drop stale runs.
+    concurrency:
+      group: image-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The app shows this number and Promote releases it unchanged. It is the one in
+      # the VERSION file, or the next patch once that has been released.
+      - id: name
+        run: |
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          version=$(tr -d '[:space:]' < VERSION)
+          [[ "$version" =~ $semver ]] || { echo "::error::VERSION must look like 1.2.3"; exit 1; }
+          tags=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          newest=$(sed -nE 's#^.*refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<< "$tags" | sort -V | tail -n 1)
+          if [[ -n "$newest" && "$(printf '%s\n' "$version" "$newest" | sort -V | tail -n 1)" == "$newest" ]]; then
+            version="${newest%.*}.$((${newest##*.} + 1))"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: env.PUBLISH == 'true'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          platforms: ${{ env.PUBLISH == 'true' && inputs.platforms || 'linux/amd64' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          load: ${{ env.PUBLISH != 'true' }}
+          tags: ${{ steps.name.outputs.image }}:sha-${{ github.sha }}
+          build-args: ${{ inputs.version-arg }}=${{ steps.name.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.name.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start the image and wait for it to answer
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PORT: ${{ inputs.port }}
+          HEALTH_PATH: ${{ inputs.health-path }}
+        run: |
+          ref="$IMAGE:sha-$GITHUB_SHA"
+          if [[ "$PUBLISH" == true ]]; then
+            ref="$IMAGE@$DIGEST"
+            docker pull --quiet --platform linux/amd64 "$ref"
+          fi
+          docker run --detach --name app --publish "127.0.0.1:18080:$PORT" "$ref"
+          trap 'docker logs --tail 100 app' ERR
+          curl --fail --silent --show-error --output /dev/null \
+            --retry 30 --retry-delay 2 --retry-all-errors --max-time 5 \
+            "http://127.0.0.1:18080$HEALTH_PATH"
+
+      - name: Move dev to this image
+        if: env.PUBLISH == 'true'
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.name.outputs.version }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:dev" "$IMAGE@$DIGEST"
+          echo "\`dev\` is now $VERSION as \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
