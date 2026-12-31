@@ -1,0 +1,2 @@
+#!/bin/bash
+if [ "$2" = view ]; then git rev-parse -q --verify "refs/tags/$3" >/dev/null; else [ "$2" = create ] && git tag "$3" "$7"; fi
