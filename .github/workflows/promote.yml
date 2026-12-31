@@ -9,6 +9,10 @@ on:
         description: Move latest back to this released version instead of releasing dev
         type: string
         default: ''
+    outputs:
+      version:
+        description: The version latest now points to
+        value: ${{ jobs.promote.outputs.version }}
 
 permissions: {}
 
@@ -19,6 +23,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+    outputs:
+      version: ${{ steps.promote.outputs.version }}
     concurrency:
       group: promote
       cancel-in-progress: false
@@ -36,6 +42,7 @@ jobs:
           password: ${{ github.token }}
 
       - name: Promote
+        id: promote
         env:
           GH_TOKEN: ${{ github.token }}
           ROLLBACK_TO: ${{ inputs.rollback-to }}
@@ -84,3 +91,4 @@ jobs:
 
           docker buildx imagetools create --tag "$image:latest" "$image@$digest"
           echo "\`latest\` is now $VERSION (\`$digest\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
