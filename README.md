@@ -20,6 +20,6 @@ jobs:
     uses: dodgerbluee/workflows/.github/workflows/image.yml@v1
 ```
 
-`v1` moves with every change callers can take without editing. `tests/cases.sh` runs the release scripts against a fake registry.
+`v1` moves with every change callers can take without editing. `tests/cases.sh` runs the release scripts against a fake registry, and `tests/app` is a tiny image that goes through the real build and release. Releases of this repo are releases of that test app.
 
 Source-available under the PolyForm Noncommercial License 1.0.0.
