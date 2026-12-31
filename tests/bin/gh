@@ -8,6 +8,7 @@ case "$1 $2" in
   "api --paginate") cat "$F/files" ;;
   "pr merge") echo "$*" >> "$F/log"; [[ ! -e $F/refuse ]] ;;
   "pr view") cat "$F/refuse" ;;
-  "workflow run") echo "$*" >> "$F/log" ;;
+  # Fails as many times as there are lines in F/flaky.
+  "workflow run") if [[ -s $F/flaky ]]; then sed -i 1d "$F/flaky"; exit 1; fi; echo "$*" >> "$F/log" ;;
   *) echo "Unexpected: gh $*" >&2; exit 1 ;;
 esac
