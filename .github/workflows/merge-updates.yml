@@ -49,6 +49,10 @@ jobs:
           files=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename')
           ! grep -q '^\.github/' <<< "$files" || leave "Left #$pr for you: it changes workflows."
 
+          # A new Python or Go is a language upgrade, and CI has to move with the image.
+          ! jq -r '.[0].commit.message' <<< "$commits" | grep -qE '^- dependency-name: "?(python|golang)"?$' ||
+            leave "Left #$pr for you: it changes the language version."
+
           # Dependabot labels some updates as major, minor or patch. For the others,
           # compare the versions it wrote down. One without either counts as major.
           jq -e '
