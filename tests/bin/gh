@@ -5,6 +5,7 @@ case "$1 $2" in
   "release create") git tag "$3" "$7" ;;
   "api "*/pulls) cat "$F/pulls" ;;
   "api "*/commits) cat "$F/commits" ;;
+  "api "*/actions/runs\?*) cat "$F/running" 2>/dev/null || echo 0 ;;
   "api --paginate") cat "$F/files" ;;
   "pr merge") echo "$*" >> "$F/log"; [[ ! -e $F/refuse ]] ;;
   "pr view") cat "$F/refuse" ;;
